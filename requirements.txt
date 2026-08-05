@@ -1,0 +1,6 @@
+pandas
+numpy
+yfinance
+azure-storage-blob
+azure-identity
+python-dotenv
