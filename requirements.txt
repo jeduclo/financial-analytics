@@ -1,6 +1,9 @@
-pandas
-numpy
-yfinance
-azure-storage-blob
-azure-identity
-python-dotenv
+azure-identity==1.17.1
+azure-keyvault-secrets==4.8.0
+azure-storage-file-datalake==12.15.0
+pandas==2.2.2
+pyarrow>=16.1.0
+pyodbc>=5.2.0
+sqlalchemy==2.0.30
+faker==25.2.0
+python-dotenv==1.0.1
