@@ -1,0 +1,184 @@
+{
+  "name": "df_sap_gl_bronze_to_silver",
+  "properties": {
+    "type": "MappingDataFlow",
+    "description": "Cleanse SAP GL flat Parquet — Bronze to Silver",
+    "typeProperties": {
+      "sources": [
+        {
+          "dataset": {
+            "referenceName": "ds_sap_gl_flat_parquet",
+            "type": "DatasetReference"
+          },
+          "name": "SAPBronzeGL"
+        },
+        {
+          "linkedService": {
+            "referenceName": "ls_azuresql",
+            "type": "LinkedServiceReference"
+          },
+          "name": "LookupCoASource"
+        },
+        {
+          "linkedService": {
+            "referenceName": "ls_azuresql",
+            "type": "LinkedServiceReference"
+          },
+          "name": "LookupEntitySource"
+        },
+        {
+          "linkedService": {
+            "referenceName": "ls_azuresql",
+            "type": "LinkedServiceReference"
+          },
+          "name": "LookupFXSource"
+        }
+      ],
+      "sinks": [
+        {
+          "dataset": {
+            "referenceName": "ds_sap_silver_parquet",
+            "type": "DatasetReference"
+          },
+          "name": "SinkSilver"
+        }
+      ],
+      "transformations": [
+        { "name": "SelectColumns" },
+        { "name": "FilterValid" },
+        { "name": "DeriveFields" },
+        { "name": "LookupCoA" },
+        { "name": "LookupEntity" },
+        { "name": "LookupFX" },
+        { "name": "DeriveFinalFields" },
+        { "name": "DeduplicateKey" }
+      ],
+      "scriptLines": [
+        "source(allowSchemaDrift: true,",
+        "     validateSchema: false,",
+        "     ignoreNoFilesFound: false,",
+        "     format: 'parquet') ~> SAPBronzeGL",
+
+        "source(allowSchemaDrift: true,",
+        "     validateSchema: false,",
+        "     format: 'table',",
+        "     tableName: 'gold.tbl_coa_mapping',",
+        "     store: 'sqlserver') ~> LookupCoASource",
+
+        "source(allowSchemaDrift: true,",
+        "     validateSchema: false,",
+        "     format: 'table',",
+        "     tableName: 'gold.tbl_entity_mapping',",
+        "     store: 'sqlserver') ~> LookupEntitySource",
+
+        "source(allowSchemaDrift: true,",
+        "     validateSchema: false,",
+        "     format: 'table',",
+        "     tableName: 'gold.tbl_fx_rates',",
+        "     store: 'sqlserver') ~> LookupFXSource",
+
+        "SAPBronzeGL select(mapColumn(",
+        "          entity_code = BUKRS,",
+        "          fiscal_year_sap = GJAHR,",
+        "          document_number = BELNR,",
+        "          posting_date_raw = BUDAT,",
+        "          fiscal_period_sap = MONAT,",
+        "          posting_key = BSCHL,",
+        "          gl_account = HKONT,",
+        "          cost_centre_raw = KOSTL,",
+        "          amount_raw = WRBTR,",
+        "          currency = WAERS,",
+        "          tax_code_raw = MWSKZ,",
+        "          profit_centre = PRCTR,",
+        "          segment = SEGMENT,",
+        "          source_file = source_file",
+        "     ),",
+        "     skipDuplicateMapInputs: true,",
+        "     skipDuplicateMapOutputs: true) ~> SelectColumns",
+
+        "SelectColumns filter(!isNull(gl_account) && !isNull(posting_key)",
+        "     && gl_account != ''",
+        "     && !in(['00','90'], posting_key)) ~> FilterValid",
+
+        "FilterValid derive(",
+        "          fiscal_year = toInteger(fiscal_year_sap),",
+        "          posting_date = toDate(posting_date_raw, 'yyyyMMdd'),",
+        "          fiscal_period = concat(substring(posting_date_raw, 1, 4), '-', substring(posting_date_raw, 5, 2)),",
+        "          fiscal_period_derived = lpad(iif(toInteger(substring(posting_date_raw, 5, 2)) >= 4, toString(toInteger(substring(posting_date_raw, 5, 2)) - 3), toString(toInteger(substring(posting_date_raw, 5, 2)) + 9)), 2, '0'),",
+        "          is_debit = in(['01','40'], posting_key),",
+        "          cost_centre = iif(isNull(cost_centre_raw) || cost_centre_raw == '', 'UNASSIGNED', cost_centre_raw),",
+        "          amount_doc_ccy = toDecimal(amount_raw, 18, 4),",
+        "          is_intercompany = in(['419000','660000','121000'], gl_account),",
+        "          erp_source = 'SAP_S4HANA') ~> DeriveFields",
+
+        "DeriveFields, LookupCoASource lookup(gl_account == LookupCoASource@gl_account,",
+        "     multiple: false,",
+        "     pickup: 'any',",
+        "     broadcast: 'auto') ~> LookupCoA",
+
+        "LookupCoA, LookupEntitySource lookup(entity_code == LookupEntitySource@entity_code,",
+        "     multiple: false,",
+        "     pickup: 'any',",
+        "     broadcast: 'auto') ~> LookupEntity",
+
+        "LookupEntity, LookupFXSource lookup(currency == from_currency",
+        "          && toDate(concat(substring(posting_date_raw, 1, 4), '-', substring(posting_date_raw, 5, 2), '-01')) == rate_date,",
+        "     multiple: false,",
+        "     pickup: 'any',",
+        "     broadcast: 'auto') ~> LookupFX",
+
+        "LookupFX derive(",
+        "          amount_cad = round(amount_doc_ccy * rate, 4),",
+        "          tax_rate = case(province_code == 'ON', 0.1300D,",
+        "               province_code == 'AB', 0.0500D,",
+        "               province_code == 'QC', 0.1498D,",
+        "               0.0000D),",
+        "          tax_code = iif(isNull(tax_code_raw) || tax_code_raw == '',",
+        "               case(province_code == 'ON', 'ON-HST',",
+        "                    province_code == 'AB', 'AB-GST',",
+        "                    province_code == 'QC', 'QC-TVQ', ''),",
+        "               tax_code_raw),",
+        "          cost_centre_dept = iif(cost_centre == 'UNASSIGNED', 'UNASSIGNED', split(cost_centre, '-')[1]),",
+        "          fx_rate_to_cad = rate,",
+        "          load_timestamp = currentUTC()) ~> DeriveFinalFields",
+
+        "DeriveFinalFields aggregate(groupBy(entity_code,",
+        "          fiscal_year,",
+        "          document_number,",
+        "          posting_key,",
+        "          posting_date,",
+        "          fiscal_period,",
+        "          fiscal_period_sap,",
+        "          gl_account,",
+        "          account_name,",
+        "          account_category,",
+        "          cost_centre,",
+        "          cost_centre_dept,",
+        "          currency,",
+        "          fx_rate_to_cad,",
+        "          tax_code,",
+        "          tax_rate,",
+        "          profit_centre,",
+        "          segment,",
+        "          is_debit,",
+        "          is_intercompany,",
+        "          erp_source,",
+        "          entity_name,",
+        "          province_code),",
+        "     amount_doc_ccy = sum(amount_doc_ccy),",
+        "     amount_cad = sum(amount_cad),",
+        "     load_timestamp = max(load_timestamp)) ~> DeduplicateKey",
+
+        "DeduplicateKey sink(allowSchemaDrift: true,",
+        "     validateSchema: false,",
+        "     format: 'parquet',",
+        "     fileSystem: 'silver',",
+        "     folderPath: 'sap',",
+        "     truncate: true,",
+        "     store: 'adlsgen2',",
+        "     skipDuplicateMapInputs: true,",
+        "     skipDuplicateMapOutputs: true) ~> SinkSilver"
+      ]
+    }
+  }
+}

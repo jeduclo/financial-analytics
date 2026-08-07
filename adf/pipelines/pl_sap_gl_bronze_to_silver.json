@@ -1,0 +1,28 @@
+{
+  "name": "pl_sap_gl_bronze_to_silver",
+  "properties": {
+    "description": "Executes the SAP GL Bronze-to-Silver Data Flow",
+    "activities": [
+      {
+        "name": "df_gl_bronze_to_silver",
+        "type": "ExecuteDataFlow",
+        "typeProperties": {
+          "dataFlow": {
+            "referenceName": "df_sap_gl_bronze_to_silver",
+            "type": "DataFlowReference"
+          },
+          "compute": {
+            "coreCount": 8,
+            "computeType": "General"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "p_run_full_refresh": {
+        "type": "Bool",
+        "defaultValue": true
+      }
+    }
+  }
+}
